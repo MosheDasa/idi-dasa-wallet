@@ -2,12 +2,14 @@
   "expo": {
     "name": "IDI Dasa Wallet",
     "slug": "idi-dasa-wallet",
+    "scheme": "idi-dasa-wallet",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {}
     },
     "android": {
       "package": "com.idi.dasawallet",
@@ -26,6 +28,11 @@
       "expo-font",
       "expo-splash-screen",
       "expo-localization"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "a944725b-8ad9-4555-b78e-6bf6bd6d370f"
+      }
+    }
   }
 }

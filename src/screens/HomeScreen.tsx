@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -22,6 +23,7 @@ import { openWalletUrl } from '../services/linkingService';
 import { loadSavedIdNumber, saveIdNumber } from '../services/storageService';
 import { buildWalletServiceUrl } from '../services/walletService';
 import type { HomeScreenState, ScreenStatus } from '../types';
+import { parseWalletDeepLink } from '../utils/deepLink';
 import { ID_MAX_LENGTH, sanitizeIdInput, validateIsraeliId } from '../utils/idValidation';
 import { notify } from '../utils/notify';
 import { LTR_DIGITS_INPUT, RTL_TEXT, RTL_TEXT_CENTER } from '../utils/rtl';
@@ -36,20 +38,136 @@ export default function HomeScreen() {
   const [state, setState] = useState<HomeScreenState>(INITIAL_STATE);
   const inFlightRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
+  const currentIdRef = useRef<string>('');
+
+  const setStatus = useCallback((status: ScreenStatus) => {
+    if (isMountedRef.current) {
+      setState((previous) => ({ ...previous, status }));
+    }
+  }, []);
+
+  const openWalletForId = useCallback(
+    async (idToUse: string) => {
+      Keyboard.dismiss();
+
+      if (inFlightRef.current) {
+        return;
+      }
+
+      const idValidation = validateIsraeliId(idToUse, {
+        enforceChecksum: VALIDATION_CONFIG.enforceIdChecksum,
+      });
+
+      if (!idValidation.isValid) {
+        console.warn('[wallet] Validation failed:', {
+          idNumber: idToUse,
+          errorMessage: idValidation.errorMessage,
+        });
+        if (isMountedRef.current) {
+          setState((previous) => ({ ...previous, touched: true }));
+        }
+        notify('fail', idValidation.errorMessage ?? MESSAGES.feedback.invalidForm);
+        return;
+      }
+
+      inFlightRef.current = true;
+      setStatus('opening');
+
+      try {
+        await saveIdNumber(idToUse);
+
+        console.log('[wallet] Requesting browser redirect for ID:', idToUse);
+        const urlResult = buildWalletServiceUrl(idToUse);
+
+        if (!urlResult.ok) {
+          console.error('[wallet] Error building service URL:', urlResult.error);
+          notify('fail', urlResult.error.message);
+          return;
+        }
+
+        const openResult = await openWalletUrl(urlResult.data);
+        console.log('[wallet] Service browser open result:', {
+          url: urlResult.data,
+          result: openResult,
+        });
+
+        if (!openResult.ok) {
+          console.error('[wallet] Error opening service in browser:', openResult.error);
+          notify('fail', openResult.error.message);
+          return;
+        }
+
+        notify('success', MESSAGES.feedback.openingWallet);
+      } catch (unexpected: unknown) {
+        console.error('[wallet] Unexpected error:', unexpected);
+        notify('fail', MESSAGES.errors.unknown);
+      } finally {
+        inFlightRef.current = false;
+        setStatus('idle');
+      }
+    },
+    [setStatus],
+  );
+
+  const handleIncomingDeepLink = useCallback(
+    async (url: string, fallbackSavedId?: string | null) => {
+      const parsed = parseWalletDeepLink(url);
+      console.log('[deeplink] Received URL:', { url, parsed });
+
+      if (!parsed.shouldAutoOpenWallet) {
+        return;
+      }
+
+      const resolvedId =
+        currentIdRef.current.length > 0
+          ? currentIdRef.current
+          : (fallbackSavedId ?? (await loadSavedIdNumber()) ?? '');
+
+      if (resolvedId.length === 0) {
+        console.warn('[deeplink] Wallet deep link received, but no ID number is saved in the app');
+        notify('fail', MESSAGES.validation.required);
+        return;
+      }
+
+      console.log('[deeplink] Auto-opening wallet with saved app ID:', resolvedId);
+      await openWalletForId(resolvedId);
+    },
+    [openWalletForId],
+  );
 
   useEffect(() => {
     isMountedRef.current = true;
-    void loadSavedIdNumber().then((savedId) => {
-      if (isMountedRef.current && savedId !== null) {
+
+    const initialize = async () => {
+      const savedId = await loadSavedIdNumber();
+      if (isMountedRef.current && savedId !== null && currentIdRef.current.length === 0) {
+        currentIdRef.current = savedId;
         setState((previous) =>
           previous.idNumber.length === 0 ? { ...previous, idNumber: savedId } : previous,
         );
       }
+
+      try {
+        const initialUrl = await Linking.getInitialURL();
+        if (isMountedRef.current && typeof initialUrl === 'string' && initialUrl.length > 0) {
+          await handleIncomingDeepLink(initialUrl, savedId);
+        }
+      } catch (error: unknown) {
+        console.error('[deeplink] Failed to read initial URL:', error);
+      }
+    };
+
+    void initialize();
+
+    const subscription = Linking.addEventListener('url', ({ url }) => {
+      void handleIncomingDeepLink(url);
     });
+
     return () => {
       isMountedRef.current = false;
+      subscription.remove();
     };
-  }, []);
+  }, [handleIncomingDeepLink]);
 
   const validation = useMemo(
     () =>
@@ -68,14 +186,9 @@ export default function HomeScreen() {
   const errorMessage = showError ? validation.errorMessage : null;
   const isSubmitDisabled = isEmpty || !validation.isValid || isBusy;
 
-  const setStatus = useCallback((status: ScreenStatus) => {
-    if (isMountedRef.current) {
-      setState((previous) => ({ ...previous, status }));
-    }
-  }, []);
-
   const handleChange = useCallback((text: string) => {
     const sanitized = sanitizeIdInput(text);
+    currentIdRef.current = sanitized;
     setState((previous) => ({ ...previous, idNumber: sanitized }));
     void saveIdNumber(sanitized);
   }, []);
@@ -91,57 +204,8 @@ export default function HomeScreen() {
   }, [validation.errorMessage]);
 
   const handleSubmit = useCallback(async () => {
-    Keyboard.dismiss();
-
-    if (inFlightRef.current) {
-      return;
-    }
-    if (!validation.isValid) {
-      console.warn('[wallet] Validation failed:', {
-        idNumber: state.idNumber,
-        errorMessage: validation.errorMessage,
-      });
-      setState((previous) => ({ ...previous, touched: true }));
-      notify('fail', validation.errorMessage ?? MESSAGES.feedback.invalidForm);
-      return;
-    }
-
-    inFlightRef.current = true;
-    setStatus('opening');
-
-    try {
-      await saveIdNumber(state.idNumber);
-
-      console.log('[wallet] Requesting browser redirect for ID:', state.idNumber);
-      const urlResult = buildWalletServiceUrl(state.idNumber);
-
-      if (!urlResult.ok) {
-        console.error('[wallet] Error building service URL:', urlResult.error);
-        notify('fail', urlResult.error.message);
-        return;
-      }
-
-      const openResult = await openWalletUrl(urlResult.data);
-      console.log('[wallet] Service browser open result:', {
-        url: urlResult.data,
-        result: openResult,
-      });
-
-      if (!openResult.ok) {
-        console.error('[wallet] Error opening service in browser:', openResult.error);
-        notify('fail', openResult.error.message);
-        return;
-      }
-
-      notify('success', MESSAGES.feedback.openingWallet);
-    } catch (unexpected: unknown) {
-      console.error('[wallet] Unexpected error:', unexpected);
-      notify('fail', MESSAGES.errors.unknown);
-    } finally {
-      inFlightRef.current = false;
-      setStatus('idle');
-    }
-  }, [setStatus, state.idNumber, validation.errorMessage, validation.isValid]);
+    await openWalletForId(state.idNumber);
+  }, [openWalletForId, state.idNumber]);
 
   const handleSubmitPress = useCallback(() => {
     void handleSubmit();
