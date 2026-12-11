@@ -1,6 +1,6 @@
 {
   "name": "idi-dasa-wallet",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "main": "index.ts",
   "dependencies": {
     "@ant-design/icons-react-native": "^2.3.2",
