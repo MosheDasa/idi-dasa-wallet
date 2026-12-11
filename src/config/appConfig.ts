@@ -22,7 +22,7 @@ export const DEFAULT_API_ENDPOINT = '/ms/rest/digitalwallet/api/action/pass-pack
 export const DEFAULT_API_METHOD: HttpMethod = 'GET';
 
 /** Default query parameter name for GET requests. Replace it here, or set EXPO_PUBLIC_API_QUERY_PARAM. */
-export const DEFAULT_QUERY_PARAM_NAME = 'client';
+export const DEFAULT_QUERY_PARAM_NAME = 'clientId';
 
 /** Hard request timeout: 15 seconds. */
 export const REQUEST_TIMEOUT_MS = 15_000;
